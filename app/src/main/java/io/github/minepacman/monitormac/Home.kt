@@ -229,14 +229,35 @@ fun Bar(fraction: Float, color: Color) {
     })
 }
 
-private class Cell(val name: String, val pct: Int?, val note: String?, val alert: Boolean)
+private class Cell(
+    val name: String, val pct: Int?, val note: String?, val alert: Boolean,
+    val value: String? = pct?.let { "$it%" },
+)
+
+/** Conectada y sin cargar: la Mac usa solo el adaptador, y el % de bateria no aporta. */
+private val MacState.adapterOnly get() = plugged && !charging
+
+/** De donde sale la energia, para la grafica. */
+fun source(s: MacState) = when {
+    s.adapterOnly -> "Adaptador"
+    else -> s.battery?.let { (if (s.charging) "Cargando " else "Batería ") + "$it%" }
+}
+
+/** La barra compara el consumo con lo que puede dar el adaptador. */
+private fun energyCell(s: MacState?): Cell {
+    val watts = s?.watts?.let { "$it W" }
+    if (s?.adapterOnly == true) return Cell("Adaptador de corriente",
+        if (s.watts != null && s.adapter != null && s.adapter > 0) (100 * s.watts / s.adapter).toInt() else null,
+        null, false, watts)
+    return Cell(if (s?.charging == true) "Cargando" else "Batería", s?.battery, watts,
+        s != null && !s.plugged && (s.battery ?: 100) < 20)
+}
 
 private fun resourceCells(s: MacState?) = listOf(
     Cell("CPU", s?.cpu, s?.cpuTemp?.let { "$it °C" }, (s?.cpu ?: 0) > 85),
     Cell("RAM", s?.ram, if (s?.ramUsed != null) "${s.ramUsed} de ${s.ramTotal} GB" else null, (s?.ram ?: 0) > 85),
     Cell("GPU", s?.gpu, s?.gpuTemp?.let { "$it °C" }, (s?.gpu ?: 0) > 85),
-    Cell(if (s?.charging == true) "Conectada" else "Batería", s?.battery,
-        s?.watts?.let { "$it W" }, s != null && !s.charging && (s.battery ?: 100) < 20),
+    energyCell(s),
 )
 
 @Composable
@@ -251,7 +272,7 @@ private fun Resource(c: Cell, modifier: Modifier) {
             Label(c.name, 14.sp, color = look.soft)
             if (c.note != null) Label(c.note, 13.sp, color = look.soft)
         }
-        Label(c.pct?.let { "$it%" } ?: "–", 26.sp, weight = FontWeight.Medium)
+        Label(c.value ?: "–", 26.sp, weight = FontWeight.Medium)
         Bar((c.pct ?: 0) / 100f, if (c.alert) Color(0xFFFF6B4A) else look.ink)
     }
 }

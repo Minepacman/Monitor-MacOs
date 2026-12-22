@@ -261,9 +261,13 @@ class Hardware:
         power = self.read(self.battery, "PowerTelemetryData", ("SystemLoad",))
         load = (power or {}).get("SystemLoad")
         ac = self.read(self.battery, "ExternalConnected")
+        charging = self.read(self.battery, "IsCharging")
+        adapter = self.read(self.battery, "AdapterDetails", ("Watts",))
         return {"battery": round(100 * now / full) if now is not None and full
                 else None,
                 "ac": ac is not False,       # sin bateria: siempre conectada
+                "charging": charging is True,
+                "adapter": (adapter or {}).get("Watts"),
                 "watts": round(load / 1000, 1)
                 if load is not None and 0 <= load < 500000 else None}
 
@@ -590,7 +594,8 @@ def start_collectors():
 
 def start_demo():
     STATE.update(cpu=23, ram={"pct": 61, "used": 9.8, "total": 16}, gpu=12,
-                 energy={"battery": 84, "ac": True, "watts": 7.4},
+                 energy={"battery": 84, "ac": True, "watts": 7.4,
+                         "charging": False, "adapter": 60},
                  volume={"level": 45, "muted": False},
                  temp={"cpu": 58, "gpu": 54},
                  look={"dark": True, "still": False},

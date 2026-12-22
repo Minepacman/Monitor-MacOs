@@ -129,7 +129,7 @@ fun SystemPage(model: MacModel, wide: Boolean, modifier: Modifier) {
         { m -> Chart("CPU", s?.cpu?.let { "$it%" }, s?.cpuTemp?.let { "$it °C" }, i?.cpu, 100f, m) },
         { m -> Chart("RAM", s?.ram?.let { "$it%" }, s?.ramUsed?.let { "$it de ${s.ramTotal} GB" }, i?.ram, 100f, m) },
         { m -> Chart("GPU", s?.gpu?.let { "$it%" }, s?.gpuTemp?.let { "$it °C" }, i?.gpu, 100f, m) },
-        { m -> Chart("Energía", s?.watts?.let { "$it W" }, s?.battery?.let { "Batería $it%" }, i?.watts, top, m) },
+        { m -> Chart("Energía", s?.watts?.let { "$it W" }, s?.let(::source), i?.watts, top, m) },
     )
     val grid: @Composable (Modifier) -> Unit = { m ->
         Column(m, Arrangement.spacedBy(12.dp)) {

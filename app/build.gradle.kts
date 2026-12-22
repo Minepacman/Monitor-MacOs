@@ -37,6 +37,7 @@ android {
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("io.github.kyant0:backdrop:2.0.2")
     implementation("io.github.kyant0:shapes:1.2.1")

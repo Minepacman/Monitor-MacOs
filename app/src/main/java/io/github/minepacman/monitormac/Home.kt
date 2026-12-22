@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -117,16 +118,17 @@ private fun Clock(size: TextUnit, modifier: Modifier) {
 private fun MiniPlayer(model: MacModel, onPlayer: () -> Unit, modifier: Modifier) {
     val p = model.player
     val look = LocalLook.current
+    val small = LocalConfiguration.current.run { minOf(screenHeightDp, screenWidthDp) } < 380
     Column(
-        modifier.glass(CardShape, look.card).padding(16.dp),
-        Arrangement.spacedBy(14.dp),
+        modifier.glass(CardShape, look.card).padding(if (small) 12.dp else 16.dp),
+        Arrangement.spacedBy(if (small) 8.dp else 14.dp),
     ) {
         Row(
             Modifier.clickable(null, null, onClickLabel = "Abrir reproductor", onClick = onPlayer),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (p != null) {
-                Thumb(model.cover, 76.dp)
+                Thumb(model.cover, if (small) 52.dp else 76.dp)
                 Spacer(Modifier.width(14.dp))
             }
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
@@ -140,7 +142,7 @@ private fun MiniPlayer(model: MacModel, onPlayer: () -> Unit, modifier: Modifier
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Progress(p, Modifier.weight(1f))
-                Transport(model, p, 48.dp)
+                Transport(model, p, if (small) 42.dp else 48.dp)
             }
         }
     }

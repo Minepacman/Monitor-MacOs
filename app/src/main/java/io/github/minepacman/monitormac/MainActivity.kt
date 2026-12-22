@@ -1,8 +1,13 @@
 package io.github.minepacman.monitormac
 
+import android.Manifest
 import android.app.ActivityManager
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -10,6 +15,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
@@ -28,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -73,6 +80,73 @@ import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
     private val model: MacModel by viewModels()
+    private val phone: PhoneModel by viewModels()
+    private var adding = 0                 // widget a medio agregar
+
+    private val askCalendar = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        phone.recheck()
+        // Si ya se nego dos veces, Android no vuelve a preguntar: solo queda Ajustes.
+        if (!ok && !shouldShowRequestPermissionRationale(Manifest.permission.READ_CALENDAR))
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+    private val askWidget = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == RESULT_OK) configure() else cancelWidget()
+    }
+    private val asks = Asks(
+        calendar = { askCalendar.launch(Manifest.permission.READ_CALENDAR) },
+        notices = {
+            try {
+                startActivity(if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, listenerName(this).flattenToString())
+                else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            } catch (_: ActivityNotFoundException) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        },
+        add = { info ->
+            adding = phone.host.allocateAppWidgetId()
+            if (phone.manager.bindAppWidgetIdIfAllowed(adding, info.provider)) configure()
+            else askWidget.launch(Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, adding)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider))
+        },
+    )
+
+    /** Algunos widgets piden elegir algo (una cuenta, por ejemplo) antes de mostrarse. */
+    private fun configure() {
+        val info = phone.info(adding) ?: return cancelWidget()
+        val optional = Build.VERSION.SDK_INT >= 28 &&
+            info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL != 0
+        if (info.configure == null || optional) return finishWidget()
+        try {
+            phone.host.startAppWidgetConfigureActivityForResult(this, adding, 0, CONFIGURE, null)
+        } catch (_: RuntimeException) {
+            cancelWidget()
+        }
+    }
+
+    private fun finishWidget() { phone.keep(adding); adding = 0 }
+
+    private fun cancelWidget() { phone.host.deleteAppWidgetId(adding); adding = 0 }
+
+    @Deprecated("AppWidgetHost todavia responde por aqui")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        if (code == CONFIGURE && adding != 0) if (result == RESULT_OK) finishWidget() else cancelWidget()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        phone.host.startListening()
+        phone.recheck()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        phone.host.stopListening()
+    }
+
+    private companion object { const val CONFIGURE = 7 }
 
     /** La refraccion necesita Android 13; `--ez ligero true` fuerza el modo ligero. */
     private val lite by lazy {
@@ -85,12 +159,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideBars()
         turn(intent)
-        setContent { Panel(model, lite) }
+        setContent { Panel(model, phone, asks, lite) }
         // 60 cuadros por segundo bastan y gastan menos que 90 o 120.
         window.attributes = window.attributes.apply { preferredRefreshRate = 60f }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {      // en segundo plano no consulta
                 launch { model.poll() }
+                launch { phone.watch() }
                 launch {
                     while (true) {     // sin Mac por 2 minutos, deja apagar la pantalla
                         model.debugOff = Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 1) == 0
@@ -125,7 +200,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Panel(model: MacModel, lite: Boolean) {
+private fun Panel(model: MacModel, phone: PhoneModel, asks: Asks, lite: Boolean) {
     val still = model.still
     val look = remember(model.dark, still, lite) { Look(model.dark, still, lite) }
     val backdrop = rememberLayerBackdrop()
@@ -138,6 +213,7 @@ private fun Panel(model: MacModel, lite: Boolean) {
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
             val wide = maxWidth > maxHeight
             Wallpaper(model.cover, look, if (lite) Modifier else Modifier.layerBackdrop(backdrop))
+            var page by remember { mutableStateOf(0) }
             var drift by remember { mutableStateOf(IntOffset.Zero) }
             LaunchedEffect(Unit) {           // cuida la pantalla OLED: pasos de 1 dp, sin animar
                 val step = density.density.roundToInt().coerceAtLeast(1)
@@ -161,15 +237,13 @@ private fun Panel(model: MacModel, lite: Boolean) {
                     scope.launch { if (still) pager.scrollToPage(page) else pager.animateScrollToPage(page) }
                 }
                 LaunchedEffect(pager.settledPage) {
+                    page = pager.settledPage
                     memory.edit().putInt("pagina", pager.settledPage).apply()
                 }
                 val owner = LocalLifecycleOwner.current
                 LaunchedEffect(pager.settledPage, owner) {     // consulta solo lo que se ve
                     owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        when (pager.settledPage) {
-                            2 -> model.pollSystem()
-                            3 -> model.pollWidgets()
-                        }
+                        if (pager.settledPage == 2) model.pollSystem()
                     }
                 }
                 HorizontalPager(pager, Modifier.weight(1f)) { page ->
@@ -179,7 +253,7 @@ private fun Panel(model: MacModel, lite: Boolean) {
                         0 -> Home(model, wide, { go(1) }, inside)
                         1 -> PlayerPage(model, wide, inside)
                         2 -> SystemPage(model, wide, inside)
-                        else -> WidgetsPage(model, inside)
+                        else -> WidgetsPage(phone, asks, wide, inside)
                     }
                 }
                 TabBar(pager, go)
@@ -190,6 +264,10 @@ private fun Panel(model: MacModel, lite: Boolean) {
                     .glass(Capsule(), Color(0xFFB3261E).copy(alpha = .72f))
                     .padding(horizontal = 18.dp, vertical = 9.dp),
             ) { Label(if (model.debugOff) "Activa la depuración USB en Opciones de desarrollador" else "Sin conexión con la Mac", 14.sp, color = Color.White) }
+            else if (page != 3) phone.soon?.let {       // Widgets ya muestra la agenda
+                MeetingSoon(it, phone.now, Modifier.align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout).padding(top = 10.dp).widthIn(max = 560.dp))
+            }
         }
     }
 }
@@ -243,7 +321,9 @@ private fun TabBar(pager: PagerState, go: (Int) -> Unit) {
                     Arrangement.Center, Alignment.CenterHorizontally,
                 ) {
                     val tint = if (pager.currentPage == i) look.ink else look.soft
-                    Glyph(t.icon, 22.dp, tint = tint)
+                    if (t.icon === Icons.Widgets) Bouncing(Inbox.rings.values.sum(), Inbox.notices.isNotEmpty(), 9.dp) {
+                        Glyph(t.icon, 22.dp, tint = tint)
+                    } else Glyph(t.icon, 22.dp, tint = tint)
                     Label(t.name, 11.sp, color = tint)
                 }
             }

@@ -4,7 +4,6 @@
 build/
 local.properties
 __pycache__/
-widgets/widgets
 *.jks
 *.apk
 .DS_Store

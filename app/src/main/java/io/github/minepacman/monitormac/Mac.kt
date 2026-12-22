@@ -3,7 +3,6 @@ package io.github.minepacman.monitormac
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
-import android.util.Base64
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,11 +53,6 @@ class SystemInfo(
     val topCpu: List<Usage>, val topRam: List<Usage>,
 )
 
-class Widget(val id: Int, val width: Int, val height: Int, val image: ImageBitmap)
-
-/** `problem` es null si todo va bien; "permiso" o "captura" si no. */
-class WidgetSheet(val widgets: List<Widget>, val problem: String?)
-
 /** Portada nitida y su version desenfocada para el fondo. */
 class Cover(val key: String, val image: ImageBitmap, val backdrop: ImageBitmap?)
 
@@ -108,16 +102,6 @@ private fun parseSystem(text: String) = JSONObject(text).run {
         top.usages("cpu"), top.usages("ram"))
 }
 
-private fun parseWidgets(text: String) = JSONObject(text).run {
-    val a = getJSONArray("widgets")
-    WidgetSheet(List(a.length()) { a.getJSONObject(it) }.mapNotNull { w ->
-        val raw = Base64.decode(w.getString("png"), Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(raw, 0, raw.size)?.let {
-            Widget(w.getInt("id"), w.getInt("w"), w.getInt("h"), it.asImageBitmap())
-        }
-    }, str("error"))
-}
-
 private fun request(path: String, body: JSONObject? = null): ByteArray {
     val c = URL(BASE + path).openConnection() as HttpURLConnection
     try {
@@ -145,8 +129,6 @@ class MacModel : ViewModel() {
     var cover by mutableStateOf<Cover?>(null)
         private set
     var system by mutableStateOf<SystemInfo?>(null)
-        private set
-    var widgets by mutableStateOf<WidgetSheet?>(null)
         private set
     var debugOff by mutableStateOf(false)      // depuracion USB apagada en el telefono
     private var wanted: Int? = null
@@ -181,10 +163,6 @@ class MacModel : ViewModel() {
 
     suspend fun pollSystem() = every(4000) {
         system = withContext(Dispatchers.IO) { parseSystem(String(request("/api/system"))) }
-    }
-
-    suspend fun pollWidgets() = every(30_000) {
-        widgets = withContext(Dispatchers.IO) { parseWidgets(String(request("/api/widgets"))) }
     }
 
     /** Solo corre mientras su pagina esta abierta. */

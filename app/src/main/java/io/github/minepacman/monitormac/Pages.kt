@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -221,38 +218,3 @@ private fun Chart(name: String, value: String?, note: String?, data: List<Float?
 }
 
 private const val Samples = 150
-
-// ---------- Widgets ----------
-
-/** Imagenes de los widgets del escritorio de la Mac: solo para ver. */
-@Composable
-fun WidgetsPage(model: MacModel, modifier: Modifier) = BoxWithConstraints(modifier.fillMaxSize(), Alignment.Center) {
-    val sheet = model.widgets
-    val message = when {
-        sheet == null -> "Cargando widgets…"
-        sheet.problem == "permiso" -> "Falta el permiso de Grabación de pantalla en la Mac"
-        sheet.problem != null -> "No se pudieron leer los widgets"
-        sheet.widgets.isEmpty() -> "Agrega widgets al escritorio de tu Mac y aparecerán aquí"
-        else -> null
-    }
-    if (message != null) {
-        Label(message, 17.sp, color = LocalLook.current.soft, lines = 3)
-        return@BoxWithConstraints
-    }
-    val shown = sheet!!.widgets
-    // El mayor tamano que cabe probando 1, 2, 3... por fila, entre .85x y 1.7x.
-    val w = shown.maxOf { it.width }
-    val h = shown.maxOf { it.height }
-    val scale = (1..shown.size).maxOf { columns ->
-        val rows = (shown.size + columns - 1) / columns
-        minOf((maxWidth.value - 20 * (columns - 1)) / (w * columns), (maxHeight.value - 20 * (rows - 1)) / (h * rows))
-    }.coerceIn(minOf(.85f, maxWidth.value / w), 1.7f)
-    FlowRow(
-        Modifier.verticalScroll(rememberScrollState()),
-        Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(20.dp),
-    ) {
-        shown.forEach {
-            Image(it.image, "Widget de la Mac", Modifier.size((it.width * scale).dp, (it.height * scale).dp))
-        }
-    }
-}

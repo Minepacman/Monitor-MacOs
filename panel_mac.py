@@ -346,28 +346,6 @@ def system_page():
             "top": PROCESSES.top()}
 
 
-class Widgets:
-    """Imagen de los widgets del escritorio; solo en memoria, nunca en disco."""
-
-    TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "widgets", "widgets")
-
-    def __init__(self):
-        self.at, self.data = 0, b'{"widgets":[]}'
-        self.lock = threading.Lock()
-
-    def read(self):
-        with self.lock:
-            if time.time() - self.at > 25:
-                self.data = (run([self.TOOL], 10, True)
-                             or b'{"error":"captura","widgets":[]}')
-                self.at = time.time()
-            return self.data
-
-
-WIDGETS = Widgets()
-
-
 # ---------- Volumen ----------
 class Volume:
     """Volumen de la salida actual con CoreAudio, sin lanzar procesos."""
@@ -624,10 +602,13 @@ def start_demo():
                          "next": True, "prev": True, "seek": True})
 
 
+TRACKER = {"proc": None}   # para cerrarlo junto con el panel
+
+
 def device_lists(adb):
     """`adb track-devices` avisa al conectar o quitar el cable: sin sondeo."""
     while True:
-        proc = subprocess.Popen([adb, "track-devices"],
+        proc = TRACKER["proc"] = subprocess.Popen([adb, "track-devices"],
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
         try:
@@ -729,8 +710,6 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, snapshot())
         elif path == "/api/system":
             self.reply(200, system_page())
-        elif path == "/api/widgets":
-            self.reply(200, WIDGETS.read())
         elif path == "/art":
             data = ART["data"]
             if data:                   # solo se convierte si el telefono la pide
@@ -795,7 +774,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    for end in (signal.SIGTERM, signal.SIGHUP):      # tambien al cerrar Terminal
+        signal.signal(end, lambda *_: sys.exit(0))
     if not DEMO and sys.platform != "darwin":
         sys.exit("Este panel es para macOS (usa --demo para probarlo).")
     try:
@@ -816,6 +796,8 @@ def main():
         print("\nPanel cerrado.")
     finally:
         PLAYING.stop()
+        if TRACKER["proc"]:
+            TRACKER["proc"].kill()
 
 
 if __name__ == "__main__":

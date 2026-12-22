@@ -154,6 +154,56 @@ def parse_energy(batt, reg):
             "watts": round(w, 1) if w is not None and w < 500 else None}
 
 
+class Preferences:
+    """Lee ajustes de macOS (modo oscuro) al momento y sin lanzar procesos."""
+
+    def __init__(self):
+        self.cf = ctypes.CDLL("/System/Library/Frameworks/"
+                              "CoreFoundation.framework/CoreFoundation")
+        ref = ctypes.c_void_p
+        for name, result, args in (
+                ("CFStringCreateWithCString", ref,
+                 [ref, ctypes.c_char_p, ctypes.c_uint32]),
+                ("CFPreferencesAppSynchronize", ctypes.c_bool, [ref]),
+                ("CFPreferencesCopyAppValue", ref, [ref, ref]),
+                ("CFGetTypeID", ctypes.c_ulong, [ref]),
+                ("CFStringGetTypeID", ctypes.c_ulong, []),
+                ("CFBooleanGetTypeID", ctypes.c_ulong, []),
+                ("CFBooleanGetValue", ctypes.c_bool, [ref]),
+                ("CFStringGetCString", ctypes.c_bool,
+                 [ref, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]),
+                ("CFRelease", None, [ref])):
+            f = getattr(self.cf, name)
+            f.restype, f.argtypes = result, args
+        self.names = {}
+
+    def name(self, text):
+        if text not in self.names:             # se reutilizan siempre
+            self.names[text] = self.cf.CFStringCreateWithCString(
+                None, text.encode(), 0x08000100)
+        return self.names[text]
+
+    def read(self, key, app=".GlobalPreferences"):
+        """Texto del ajuste ("1" o "0" si es si/no), o None si no existe."""
+        self.cf.CFPreferencesAppSynchronize(self.name(app))
+        value = self.cf.CFPreferencesCopyAppValue(self.name(key),
+                                                  self.name(app))
+        if not value:
+            return None
+        try:
+            kind = self.cf.CFGetTypeID(value)
+            if kind == self.cf.CFBooleanGetTypeID():
+                return "1" if self.cf.CFBooleanGetValue(value) else "0"
+            buf = ctypes.create_string_buffer(256)
+            if (kind == self.cf.CFStringGetTypeID()
+                    and self.cf.CFStringGetCString(value, buf, 256,
+                                                   0x08000100)):
+                return buf.value.decode()
+            return None
+        finally:
+            self.cf.CFRelease(value)
+
+
 HISTORY = collections.deque(maxlen=150)    # 5 minutos, una muestra cada 2 s
 
 
@@ -450,7 +500,7 @@ def loop(seconds, fn):
 def start_collectors():
     global VOLUME
     VOLUME = Volume()
-    cpu, temps = Cpu(), Temps()
+    cpu, temps, prefs = Cpu(), Temps(), Preferences()
     total = int(run(["sysctl", "-n", "hw.memsize"]) or 0)
 
     def metrics():
@@ -474,18 +524,16 @@ def start_collectors():
         STATE["volume"] = VOLUME.read()
 
     def look():
-        # Si la clave no existe, `defaults` falla: claro y con movimiento.
         STATE["look"] = {
-            "dark": (run(["defaults", "read", "-g", "AppleInterfaceStyle"])
-                     or "").strip() == "Dark",
-            "still": (run(["defaults", "read", "com.apple.universalaccess",
-                           "reduceMotion"]) or "").strip() == "1"}
+            "dark": prefs.read("AppleInterfaceStyle") == "Dark",
+            "still": prefs.read("reduceMotion",
+                                "com.apple.universalaccess") == "1"}
 
     loop(2, metrics)
     loop(4, heat)
     loop(10, energy)
     loop(2, volume)
-    loop(15, look)
+    loop(1, look)
     PLAYING.start()
 
 

@@ -161,7 +161,7 @@ fun SystemPage(model: MacModel, wide: Boolean, modifier: Modifier) {
 
 @Composable
 private fun TopApps(i: SystemInfo?) {
-    Ranking("Más CPU", i?.topCpu) { "${it.toInt()}%" }
+    Ranking("Más CPU", i?.topCpu) { if (it < 10) "%.1f%%".format(it) else "${it.toInt()}%" }
     Ranking("Más memoria", i?.topRam) { if (it >= 1) "%.1f GB".format(it) else "${(it * 1024).toInt()} MB" }
 }
 

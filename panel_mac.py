@@ -25,6 +25,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8080
+CORES = os.cpu_count() or 1    # el uso por app es sobre toda la Mac, no por nucleo
 APP = "io.github.minepacman.monitormac/.MainActivity"   # app del telefono
 DEMO = "--demo" in sys.argv
 STATE = {"cpu": None, "ram": None, "gpu": None, "energy": None,
@@ -254,7 +255,7 @@ class Processes:
                 best = sorted(values.items(), key=lambda kv: -kv[1])[:4]
                 return [{"name": n, "value": round(v * scale, 1)}
                         for n, v in best]
-            self.result = {"cpu": rank(cpu, 100 / span) if fresh else [],
+            self.result = {"cpu": rank(cpu, 100 / span / CORES) if fresh else [],
                            "ram": rank(ram, 1)}
             self.prev, self.at = seen, now
             return self.result

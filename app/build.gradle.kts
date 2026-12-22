@@ -9,10 +9,10 @@ android {
     buildToolsVersion = "37.0.0"
     defaultConfig {
         applicationId = "io.github.minepacman.monitormac"
-        minSdk = 33          // refraccion con AGSL
+        minSdk = 26          // Android 8; la refraccion se activa desde Android 13
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
     // La clave de publicacion vive fuera del repositorio; sin ella se usa la local.
     val keyFile = System.getenv("PANEL_KEYSTORE")

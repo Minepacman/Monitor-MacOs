@@ -115,7 +115,7 @@ private fun Clock(size: TextUnit, modifier: Modifier) {
 
 @Composable
 private fun MiniPlayer(model: MacModel, onPlayer: () -> Unit, modifier: Modifier) {
-    val p = model.state?.player
+    val p = model.player
     val look = LocalLook.current
     Column(
         modifier.glass(CardShape, look.card).padding(16.dp),

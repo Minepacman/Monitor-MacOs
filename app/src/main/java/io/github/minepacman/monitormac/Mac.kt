@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Base64
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,6 +21,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.abs
 
 data class Player(
     val app: String, val playing: Boolean, val title: String, val artist: String,
@@ -41,7 +43,7 @@ data class MacState(
     val battery: Int?, val charging: Boolean, val watts: Double?,
     val volume: Int?, val muted: Boolean,
     val dark: Boolean, val still: Boolean,
-    val player: Player?,
+    val player: Player?, val version: Int,
 )
 
 class Usage(val name: String, val value: Double)
@@ -79,6 +81,7 @@ private fun parse(text: String): MacState {
         battery = energy?.int("battery"), charging = energy?.optBoolean("ac") == true,
         watts = energy?.num("watts"),
         volume = j.obj("volume")?.int("level"), muted = j.obj("volume")?.optBoolean("muted") == true,
+        version = j.optInt("v"),
         dark = look?.optBoolean("dark") ?: true, still = look?.optBoolean("still") ?: false,
         player = j.obj("player")?.let {
             Player(
@@ -127,9 +130,10 @@ private fun request(path: String, body: JSONObject? = null): ByteArray {
             c.doOutput = true
             c.outputStream.use { it.write(body.toString().toByteArray()) }
         }
-        return c.inputStream.use { it.readBytes() }
-    } finally {
+        return c.inputStream.use { it.readBytes() }     // la conexion se reutiliza
+    } catch (e: Exception) {
         c.disconnect()
+        throw e
     }
 }
 
@@ -150,29 +154,36 @@ class MacModel : ViewModel() {
     private var lastSeen = SystemClock.elapsedRealtime()
     private var orders = 0      // descarta lecturas anteriores a una orden
 
+    // Cada parte de la pantalla se redibuja solo si cambia lo que ella usa.
+    val player by derivedStateOf { state?.player }
+    val dark by derivedStateOf { state?.dark ?: true }
+    val still by derivedStateOf { state?.still ?: false }
+
     /** Segundos sin respuesta: sirve para dejar que la pantalla se apague. */
     val silence get() = (SystemClock.elapsedRealtime() - lastSeen) / 1000
 
     suspend fun poll() {
         while (true) {
             val before = orders
+            // La Mac responde al cambiar algo, o a los 2 segundos.
+            val path = if (online) state?.let { "/api/state?wait=${it.version}" } else null
             try {
-                val s = withContext(Dispatchers.IO) { parse(String(request("/api/state"))) }
+                val s = withContext(Dispatchers.IO) { parse(String(request(path ?: "/api/state"))) }
                 if (before == orders) accept(s)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 online = false
             }
-            delay(if (online) 1000 else 2000)
+            delay(if (online) 100 else 2000)
         }
     }
 
-    suspend fun pollSystem() = every(2000) {
+    suspend fun pollSystem() = every(4000) {
         system = withContext(Dispatchers.IO) { parseSystem(String(request("/api/system"))) }
     }
 
-    suspend fun pollWidgets() = every(10_000) {
+    suspend fun pollWidgets() = every(30_000) {
         widgets = withContext(Dispatchers.IO) { parseWidgets(String(request("/api/widgets"))) }
     }
 
@@ -192,7 +203,13 @@ class MacModel : ViewModel() {
     }
 
     private suspend fun accept(s: MacState) {
-        state = s
+        val old = state?.player
+        val new = s.player
+        // Si la posicion es la esperada, conserva el objeto y no redibuja nada.
+        state = if (old != null && new != null &&
+            new.copy(position = old.position, receivedAt = old.receivedAt) == old &&
+            abs(new.position - old.positionAt(new.receivedAt)) < 1
+        ) s.copy(player = old) else s
         online = true
         lastSeen = SystemClock.elapsedRealtime()
         loadCover(s.player)

@@ -3,6 +3,8 @@ package io.github.minepacman.monitormac
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -29,8 +31,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -43,14 +48,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.shapes.Capsule
 import kotlin.math.abs
 
-class Look(val dark: Boolean, val still: Boolean) {
+/** `lite`: sin refraccion ni sombras, para telefonos viejos o con poca memoria. */
+class Look(val dark: Boolean, val still: Boolean, val lite: Boolean) {
     val ink = if (dark) Color.White else Color(0xFF14161B)
     val soft = ink.copy(alpha = if (dark) .76f else .78f)
     val track = ink.copy(alpha = .18f)
@@ -59,22 +63,27 @@ class Look(val dark: Boolean, val still: Boolean) {
     val control = if (dark) Color.White.copy(alpha = .12f) else Color.White.copy(alpha = .42f)
 }
 
-val LocalLook = staticCompositionLocalOf { Look(dark = true, still = false) }
+val LocalLook = staticCompositionLocalOf { Look(dark = true, still = false, lite = true) }
 val LocalBackdrop = staticCompositionLocalOf<Backdrop> { error("sin fondo") }
 
+/** Vidrio plano: el fondo ya viene desenfocado, basta el tinte y el borde. */
+private fun Modifier.flatGlass(shape: Shape, surface: Color, dark: Boolean) =
+    background(surface, shape).border(1.dp, Brush.linearGradient(
+        if (dark) listOf(Color.White.copy(alpha = .45f), Color.White.copy(alpha = .12f), Color.White.copy(alpha = .3f))
+        else listOf(Color.White, Color.White.copy(alpha = .55f), Color.White)), shape)
+
 @Composable
-fun Modifier.glass(shape: Shape, surface: Color, bend: Dp = 14.dp): Modifier =
-    drawBackdrop(
+fun Modifier.glass(shape: Shape, surface: Color, bend: Dp = 14.dp): Modifier {
+    val look = LocalLook.current
+    if (look.lite) return flatGlass(shape, surface, look.dark)
+    return drawBackdrop(
         backdrop = LocalBackdrop.current,
         shape = { shape },
-        effects = {
-            vibrancy()
-            blur(6.dp.toPx())
-            lens(bend.toPx(), bend.toPx() * 2)
-        },
+        effects = { lens(bend.toPx(), bend.toPx() * 2) },
         highlight = { Highlight.Default.copy(width = 1.dp, blurRadius = .5.dp) },
         onDrawSurface = { drawRect(surface) },
     )
+}
 
 /** Boton de vidrio en capsula: crece y se ilumina al tocarlo. */
 @Composable
@@ -88,27 +97,27 @@ fun GlassButton(
     val press by animateFloatAsState(
         if (pressed) 1f else 0f,
         if (look.still) snap() else spring(dampingRatio = .5f, stiffness = 420f), label = "toque")
+    val grow: GraphicsLayerScope.() -> Unit = {
+        val k = if (look.still) 1f else 1f + .09f * press
+        scaleX = k
+        scaleY = k
+    }
+    val body = if (look.lite) modifier.graphicsLayer(grow)
+        .flatGlass(Capsule(), look.control, look.dark)
+        .drawBehind { if (press > 0f) drawRoundRect(Color.White.copy(alpha = (.22f * press).coerceIn(0f, 1f)), cornerRadius = CornerRadius(size.height / 2)) }
+    else modifier.drawBackdrop(
+        backdrop = LocalBackdrop.current,
+        shape = { Capsule() },
+        effects = { lens(10.dp.toPx(), 20.dp.toPx()) },
+        highlight = { Highlight.Default.copy(width = 1.dp, blurRadius = .5.dp) },
+        layerBlock = grow,
+        onDrawSurface = {
+            drawRect(look.control)
+            if (press > 0f) drawRect(Color.White.copy(alpha = (.22f * press).coerceIn(0f, 1f)))
+        },
+    )
     Box(
-        modifier
-            .drawBackdrop(
-                backdrop = LocalBackdrop.current,
-                shape = { Capsule() },
-                effects = {
-                    vibrancy()
-                    blur(3.dp.toPx())
-                    lens(10.dp.toPx(), 20.dp.toPx())
-                },
-                highlight = { Highlight.Default.copy(width = 1.dp, blurRadius = .5.dp) },
-                layerBlock = {
-                    val s = if (look.still) 1f else 1f + .09f * press
-                    scaleX = s
-                    scaleY = s
-                },
-                onDrawSurface = {
-                    drawRect(look.control)
-                    drawRect(Color.White.copy(alpha = (.22f * press).coerceIn(0f, 1f)))
-                },
-            )
+        body
             .clickable(touch, null, enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center, content = content,
@@ -176,17 +185,17 @@ fun GlassSlider(
         val travel = maxWidth - 36.dp
         Box(
             Modifier.offset { IntOffset((travel * shown).roundToPx(), 0) }.size(36.dp, 24.dp)
-                .drawBackdrop(
+                .then(if (look.lite) Modifier.background(Color.White, Capsule()) else Modifier.drawBackdrop(
                     backdrop = LocalBackdrop.current,
                     shape = { Capsule() },
-                    effects = { lens(8.dp.toPx() * press, 16.dp.toPx() * press) },
+                    effects = { if (press > 0f) lens(8.dp.toPx() * press, 16.dp.toPx() * press) },
                     highlight = { Highlight.Default.copy(width = 1.dp, blurRadius = .5.dp) },
                     layerBlock = {
                         scaleX = 1f + .3f * press
                         scaleY = 1f + .3f * press
                     },
                     onDrawSurface = { drawRect(Color.White.copy(alpha = (1f - .72f * press).coerceIn(0f, 1f))) },
-                ),
+                )),
         )
     }
 }

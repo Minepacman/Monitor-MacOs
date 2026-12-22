@@ -78,7 +78,7 @@ private fun BigArt(model: MacModel, modifier: Modifier) = BoxWithConstraints(mod
 
 @Composable
 private fun ColumnScope.PlayerControls(model: MacModel, button: Dp) {
-    val p = model.state?.player
+    val p = model.player
     val look = LocalLook.current
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Label(p?.title ?: "Nada en reproducción", 24.sp, weight = FontWeight.SemiBold, lines = 2)

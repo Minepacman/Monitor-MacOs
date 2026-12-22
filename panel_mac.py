@@ -32,7 +32,24 @@ STATE = {"cpu": None, "ram": None, "gpu": None, "energy": None,
          "volume": None, "player": None, "look": None,
          "temp": None}
 LAST_SEEN = 0.0            # ultima vez que el telefono pidio datos
-WAKE = threading.Event()   # despierta los ciclos cuando vuelve el telefono
+WAKE = threading.Event()   # despierta al recolector cuando vuelve el telefono
+CHANGED = threading.Condition()
+VERSION = 0                # sube al cambiar algo que el telefono debe ver ya
+
+
+def publish(key, value):
+    """Guarda un dato y, si cambio, responde de inmediato al telefono."""
+    global VERSION
+    if STATE[key] != value:
+        with CHANGED:
+            STATE[key] = value
+            VERSION += 1
+            CHANGED.notify_all()
+
+
+def wait_change(version, seconds):
+    with CHANGED:
+        CHANGED.wait_for(lambda: VERSION != version, seconds)
 ART = {"key": None, "data": None}
 
 
@@ -48,23 +65,24 @@ def run(cmd, timeout=6, binary=False):
 
 
 # ---------- Recursos ----------
-class Cpu:
-    """Uso de CPU con host_statistics (API Mach), sin lanzar procesos."""
+class Kernel:
+    """CPU y memoria con la API Mach, sin lanzar procesos."""
 
     def __init__(self):
         self.lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
         self.lib.mach_host_self.restype = ctypes.c_uint32
-        self.host = self.lib.mach_host_self()
+        self.host = ctypes.c_uint32(self.lib.mach_host_self())
+        self.page = os.sysconf("SC_PAGE_SIZE")
+        self.total = self.page * os.sysconf("SC_PHYS_PAGES")
         self.prev = self.ticks()
 
     def ticks(self):
         buf = (ctypes.c_uint32 * 4)()       # user, system, idle, nice
         n = ctypes.c_uint32(4)
-        rc = self.lib.host_statistics(ctypes.c_uint32(self.host), 3,
-                                      buf, ctypes.byref(n))
+        rc = self.lib.host_statistics(self.host, 3, buf, ctypes.byref(n))
         return list(buf) if rc == 0 else None
 
-    def usage(self):
+    def cpu(self):
         now, prev = self.ticks(), self.prev
         self.prev = now
         if not now or not prev:
@@ -72,6 +90,21 @@ class Cpu:
         d = [(a - b) % 2 ** 32 for a, b in zip(now, prev)]
         total = sum(d)
         return round(100 * (total - d[2]) / total) if total else None
+
+    def ram(self):
+        """Misma cuenta que "Memoria usada" en Monitor de Actividad."""
+        buf = ctypes.create_string_buffer(152)            # vm_statistics64
+        n = ctypes.c_uint32(38)
+        if self.lib.host_statistics64(self.host, 4, buf, ctypes.byref(n)):
+            return None
+        wired, = struct.unpack_from("<I", buf, 12)
+        purgeable, = struct.unpack_from("<I", buf, 88)
+        compressor, = struct.unpack_from("<I", buf, 128)
+        anonymous, = struct.unpack_from("<I", buf, 140)
+        used = (anonymous - purgeable + wired + compressor) * self.page
+        return {"pct": round(100 * used / self.total),
+                "used": round(used / 2 ** 30, 1),
+                "total": round(self.total / 2 ** 30)}
 
 
 def fourcc(code):
@@ -128,81 +161,123 @@ class Temps:
         return result
 
 
-def parse_ram(vm, total):
-    page = int(re.search(r"page size of (\d+)", vm).group(1))
+class CoreFoundation:
+    """Lo minimo de CoreFoundation para leer valores del sistema."""
 
-    def pages(label):
-        m = re.search(re.escape(label) + r":\s+(\d+)", vm)
-        return int(m.group(1)) if m else 0
-    used = (pages("Anonymous pages") - pages("Pages purgeable")
-            + pages("Pages wired down")
-            + pages("Pages occupied by compressor")) * page
-    return {"pct": round(100 * used / total),
-            "used": round(used / 2 ** 30, 1), "total": round(total / 2 ** 30)}
-
-
-def parse_gpu(txt):
-    v = [int(x) for x in re.findall(r'"Device Utilization %"=(\d+)', txt)]
-    return max(v) if v else None
-
-
-def parse_energy(batt, reg):
-    m = re.search(r"(\d+)%", batt)
-    watts = re.search(r'"SystemLoad"=(\d+)', reg)
-    w = int(watts.group(1)) / 1000 if watts else None
-    return {"battery": int(m.group(1)) if m else None,
-            "ac": "AC Power" in batt,
-            "watts": round(w, 1) if w is not None and w < 500 else None}
-
-
-class Preferences:
-    """Lee ajustes de macOS (modo oscuro) al momento y sin lanzar procesos."""
+    UTF8 = 0x08000100
 
     def __init__(self):
-        self.cf = ctypes.CDLL("/System/Library/Frameworks/"
-                              "CoreFoundation.framework/CoreFoundation")
-        ref = ctypes.c_void_p
+        self.lib = ctypes.CDLL("/System/Library/Frameworks/"
+                               "CoreFoundation.framework/CoreFoundation")
+        ref, num = ctypes.c_void_p, ctypes.c_ulong
         for name, result, args in (
                 ("CFStringCreateWithCString", ref,
                  [ref, ctypes.c_char_p, ctypes.c_uint32]),
-                ("CFPreferencesAppSynchronize", ctypes.c_bool, [ref]),
-                ("CFPreferencesCopyAppValue", ref, [ref, ref]),
-                ("CFGetTypeID", ctypes.c_ulong, [ref]),
-                ("CFStringGetTypeID", ctypes.c_ulong, []),
-                ("CFBooleanGetTypeID", ctypes.c_ulong, []),
-                ("CFBooleanGetValue", ctypes.c_bool, [ref]),
                 ("CFStringGetCString", ctypes.c_bool,
                  [ref, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]),
+                ("CFDictionaryGetValue", ref, [ref, ref]),
+                ("CFNumberGetValue", ctypes.c_bool,
+                 [ref, ctypes.c_long, ref]),
+                ("CFBooleanGetValue", ctypes.c_bool, [ref]),
+                ("CFPreferencesAppSynchronize", ctypes.c_bool, [ref]),
+                ("CFPreferencesCopyAppValue", ref, [ref, ref]),
+                ("CFGetTypeID", num, [ref]), ("CFStringGetTypeID", num, []),
+                ("CFBooleanGetTypeID", num, []),
+                ("CFNumberGetTypeID", num, []),
+                ("CFDictionaryGetTypeID", num, []),
                 ("CFRelease", None, [ref])):
-            f = getattr(self.cf, name)
+            f = getattr(self.lib, name)
             f.restype, f.argtypes = result, args
         self.names = {}
 
     def name(self, text):
         if text not in self.names:             # se reutilizan siempre
-            self.names[text] = self.cf.CFStringCreateWithCString(
-                None, text.encode(), 0x08000100)
+            self.names[text] = self.lib.CFStringCreateWithCString(
+                None, text.encode(), self.UTF8)
         return self.names[text]
 
-    def read(self, key, app=".GlobalPreferences"):
-        """Texto del ajuste ("1" o "0" si es si/no), o None si no existe."""
-        self.cf.CFPreferencesAppSynchronize(self.name(app))
-        value = self.cf.CFPreferencesCopyAppValue(self.name(key),
-                                                  self.name(app))
-        if not value:
+    def value(self, ref, keys=()):
+        """Convierte a Python; de un diccionario solo saca `keys`."""
+        if not ref:
             return None
-        try:
-            kind = self.cf.CFGetTypeID(value)
-            if kind == self.cf.CFBooleanGetTypeID():
-                return "1" if self.cf.CFBooleanGetValue(value) else "0"
+        lib, kind = self.lib, self.lib.CFGetTypeID(ref)
+        if kind == lib.CFBooleanGetTypeID():
+            return bool(lib.CFBooleanGetValue(ref))
+        if kind == lib.CFNumberGetTypeID():
+            n = ctypes.c_int64()
+            lib.CFNumberGetValue(ref, 4, ctypes.byref(n))
+            return n.value
+        if kind == lib.CFStringGetTypeID():
             buf = ctypes.create_string_buffer(256)
-            if (kind == self.cf.CFStringGetTypeID()
-                    and self.cf.CFStringGetCString(value, buf, 256,
-                                                   0x08000100)):
-                return buf.value.decode()
-            return None
+            ok = lib.CFStringGetCString(ref, buf, 256, self.UTF8)
+            return buf.value.decode() if ok else None
+        if kind == lib.CFDictionaryGetTypeID():
+            return {k: self.value(lib.CFDictionaryGetValue(ref, self.name(k)))
+                    for k in keys}
+        return None
+
+    def take(self, ref, keys=()):
+        """Como `value`, y libera la referencia recibida."""
+        try:
+            return self.value(ref, keys)
         finally:
-            self.cf.CFRelease(value)
+            if ref:
+                self.lib.CFRelease(ref)
+
+
+class Hardware:
+    """GPU y bateria desde el registro de IOKit, sin lanzar `ioreg`."""
+
+    def __init__(self, cf):
+        self.cf = cf
+        self.io = ctypes.CDLL(
+            "/System/Library/Frameworks/IOKit.framework/IOKit")
+        self.io.IOServiceMatching.restype = ctypes.c_void_p
+        self.io.IOServiceGetMatchingService.argtypes = [ctypes.c_uint32,
+                                                        ctypes.c_void_p]
+        self.io.IORegistryEntryCreateCFProperty.restype = ctypes.c_void_p
+        self.io.IORegistryEntryCreateCFProperty.argtypes = [
+            ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_uint32]
+        self.graphics = self.service("IOAccelerator")
+        self.battery = self.service("AppleSmartBattery")
+
+    def service(self, name):
+        return self.io.IOServiceGetMatchingService(
+            0, self.io.IOServiceMatching(name.encode()))
+
+    def read(self, service, key, keys=()):
+        return self.cf.take(self.io.IORegistryEntryCreateCFProperty(
+            service, self.cf.name(key), None, 0), keys) if service else None
+
+    def gpu(self):
+        key = "Device Utilization %"
+        stats = self.read(self.graphics, "PerformanceStatistics", (key,))
+        return (stats or {}).get(key)
+
+    def energy(self):
+        now = self.read(self.battery, "CurrentCapacity")
+        full = self.read(self.battery, "MaxCapacity")
+        power = self.read(self.battery, "PowerTelemetryData", ("SystemLoad",))
+        load = (power or {}).get("SystemLoad")
+        ac = self.read(self.battery, "ExternalConnected")
+        return {"battery": round(100 * now / full) if now is not None and full
+                else None,
+                "ac": ac is not False,       # sin bateria: siempre conectada
+                "watts": round(load / 1000, 1)
+                if load is not None and 0 <= load < 500000 else None}
+
+
+class Preferences:
+    """Ajustes de macOS (modo oscuro) al momento."""
+
+    def __init__(self, cf):
+        self.cf = cf
+
+    def read(self, key, app=".GlobalPreferences"):
+        self.cf.lib.CFPreferencesAppSynchronize(self.cf.name(app))
+        return self.cf.take(self.cf.lib.CFPreferencesCopyAppValue(
+            self.cf.name(key), self.cf.name(app)))
 
 
 HISTORY = collections.deque(maxlen=150)    # 5 minutos, una muestra cada 2 s
@@ -234,7 +309,7 @@ class Processes:
     def top(self):
         with self.lock:
             now = time.time()
-            if now - self.at < 2:
+            if now - self.at < 3:
                 return self.result
             cpu, ram, seen = {}, {}, {}
             for line in (run(["ps", "-Aceo", "pid=,time=,rss=,comm="])
@@ -283,7 +358,7 @@ class Widgets:
 
     def read(self):
         with self.lock:
-            if time.time() - self.at > 8:
+            if time.time() - self.at > 25:
                 self.data = (run([self.TOOL], 10, True)
                              or b'{"error":"captura","widgets":[]}')
                 self.at = time.time()
@@ -412,7 +487,8 @@ class NowPlaying:
                 except Exception as e:     # un dato malo no tira el panel
                     print("Aviso:", type(e).__name__, e, file=sys.stderr)
             self.proc.wait()
-            self.info, STATE["player"] = {}, None
+            self.info = {}
+            publish("player", None)
             time.sleep(5)
 
     def stop(self):
@@ -437,20 +513,20 @@ class NowPlaying:
             self.info = dict(new)
         i = {k: v for k, v in self.info.items() if v is not None}
         if not i.get("title"):
-            STATE["player"] = None
+            publish("player", None)
             return
         bundle = (i.get("parentApplicationBundleIdentifier")
                   or i["bundleIdentifier"])
         name, icon = self.app(bundle)
         if not event.get("diff") or "artworkData" in new:
             raw = i.get("artworkData")
-            data = phone_image(base64.b64decode(raw)) if raw else None
+            data = base64.b64decode(raw) if raw else None
             ART.update(data=data, key=hashlib.sha1(data).hexdigest()[:16]
                        if data else None)
         dur = i.get("durationMicros") or 0
         can = {c["id"] for c in i.get("supportedCommands", [])
                if c.get("enabled")}
-        STATE["player"] = {
+        publish("player", {
             "app": name, "playing": bool(i.get("playing")),
             "title": i["title"], "artist": i.get("artist", ""),
             "album": i.get("album", ""),
@@ -459,7 +535,7 @@ class NowPlaying:
             "at": i.get("timestampEpochMicros", time.time() * 1e6) / 1e6,
             "rate": i.get("playbackRate") or 1,
             "art": ART["key"], "icon": bundle if icon else None,
-            "next": 4 in can, "prev": 5 in can, "seek": 24 in can}
+            "next": 4 in can, "prev": 5 in can, "seek": 24 in can})
 
     def send(self, *args):
         if self.tool:
@@ -471,7 +547,7 @@ PLAYING = NowPlaying()
 
 def snapshot():
     """Estado para el telefono, con la posicion calculada a este instante."""
-    out = dict(STATE)
+    out = dict(STATE, v=VERSION)
     p = out["player"]
     if p:
         p = dict(p)
@@ -483,58 +559,54 @@ def snapshot():
     return out
 
 
-# ---------- Ciclos en segundo plano ----------
-def loop(seconds, fn):
-    def body():
-        while True:
-            WAKE.clear()
-            if time.time() - LAST_SEEN > 10:   # descansar sin telefono
-                WAKE.wait()
-            try:
-                fn()
-            except Exception as e:             # un dato malo no tira el panel
-                print("Aviso:", type(e).__name__, e, file=sys.stderr)
-            time.sleep(seconds)
-    threading.Thread(target=body, daemon=True).start()
-
-
+# ---------- Recolector ----------
 def start_collectors():
     global VOLUME
     VOLUME = Volume()
-    cpu, temps, prefs = Cpu(), Temps(), Preferences()
-    total = int(run(["sysctl", "-n", "hw.memsize"]) or 0)
+    cf = CoreFoundation()
+    kernel, temps, hardware = Kernel(), Temps(), Hardware(cf)
+    prefs = Preferences(cf)
+
+    def look():
+        publish("look", {
+            "dark": prefs.read("AppleInterfaceStyle") == "Dark",
+            "still": prefs.read("reduceMotion",
+                                "com.apple.universalaccess") in (True, 1)})
 
     def metrics():
-        STATE["cpu"] = cpu.usage()
-        vm = run(["vm_stat"])
-        STATE["ram"] = parse_ram(vm, total) if vm and total else None
-        STATE["gpu"] = parse_gpu(
-            run(["ioreg", "-r", "-d", "1", "-w", "0", "-c",
-                 "IOAccelerator"]) or "")
+        STATE["cpu"], STATE["ram"] = kernel.cpu(), kernel.ram()
+        STATE["gpu"] = hardware.gpu()
         remember()
 
     def heat():
         STATE["temp"] = temps.usage()
 
     def energy():
-        STATE["energy"] = parse_energy(
-            run(["pmset", "-g", "batt"]) or "",
-            run(["ioreg", "-r", "-w", "0", "-n", "AppleSmartBattery"]) or "")
+        STATE["energy"] = hardware.energy()
 
     def volume():
-        STATE["volume"] = VOLUME.read()
+        publish("volume", VOLUME.read())
 
-    def look():
-        STATE["look"] = {
-            "dark": prefs.read("AppleInterfaceStyle") == "Dark",
-            "still": prefs.read("reduceMotion",
-                                "com.apple.universalaccess") == "1"}
+    tasks = ((1, look), (1, volume), (10, energy), (4, heat), (2, metrics))
 
-    loop(2, metrics)
-    loop(4, heat)
-    loop(10, energy)
-    loop(2, volume)
-    loop(1, look)
+    def body():
+        turn = 0
+        while True:
+            WAKE.clear()
+            if time.time() - LAST_SEEN > 10:   # sin telefono, consumo cero
+                WAKE.wait()
+                kernel.cpu()                   # olvida el periodo dormido
+                turn = 0
+            for every, task in tasks:
+                if turn % every:
+                    continue
+                try:
+                    task()
+                except Exception as e:         # un dato malo no tira el panel
+                    print("Aviso:", type(e).__name__, e, file=sys.stderr)
+            turn += 1
+            time.sleep(1)
+    threading.Thread(target=body, daemon=True).start()
     PLAYING.start()
 
 
@@ -552,44 +624,74 @@ def start_demo():
                          "next": True, "prev": True, "seek": True})
 
 
+def device_lists(adb):
+    """`adb track-devices` avisa al conectar o quitar el cable: sin sondeo."""
+    while True:
+        proc = subprocess.Popen([adb, "track-devices"],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        try:
+            while True:
+                size = proc.stdout.read(4)
+                if len(size) < 4:
+                    break
+                yield proc.stdout.read(int(size, 16)).decode()
+        finally:
+            proc.kill()
+            proc.wait()
+        yield ""
+        time.sleep(5)
+
+
+def open_link(adb, serial):
+    """Crea el enlace USB y abre la app si no esta abierta."""
+    base, port = [adb, "-s", serial], "tcp:%d" % PORT
+    if run(base + ["reverse", port, port]) is None:
+        return "error"
+    linked = time.time()
+    time.sleep(4)                  # la app ya abierta se reconecta sola
+    if LAST_SEEN < linked:
+        out = run(base + ["shell", "am", "start", "-n", APP, "2>&1"]) or ""
+        if "Error" in out:
+            return "app"
+    return "ok"
+
+
 def phone_link():
-    """Mantiene `adb reverse` activo y abre el panel al conectar."""
     adb = find_tool("adb")
     if not adb:
         print("No encontré adb. Instálalo con:\n"
               "  brew install --cask android-platform-tools")
         return
-    last = None
-    while True:
-        out = run([adb, "devices"], 15) or ""
-        ready = re.findall(r"^(\S+)\tdevice$", out, re.M)
-        status = ("ok" if len(ready) == 1 else "varios" if ready else
-                  "permiso" if "\tunauthorized" in out else "no")
-        if ready and status == "ok":
-            base = [adb, "-s", ready[0]]
-            links = run(base + ["reverse", "--list"]) or ""
-            port = "tcp:%d" % PORT
-            if port not in links:
-                if run(base + ["reverse", port, port]) is None:
-                    status = "error"
-                else:
-                    linked = time.time()
-                    time.sleep(3)      # la app ya abierta se reconecta sola
-                    if LAST_SEEN < linked:
-                        run(base + ["shell", "am", "start", "-n", APP])
+    last = linked = None
+    for text in device_lists(adb):
+        found = dict(line.split("\t")[:2] for line in text.splitlines()
+                     if "\t" in line and not line.startswith("emulator-"))
+        ready = [k for k, state in found.items() if state == "device"]
+        if len(ready) != 1:
+            linked = None
+            status = ("varios" if ready else "permiso"
+                      if "unauthorized" in found.values() else "no")
+        elif ready[0] != linked:
+            linked = ready[0]
+            status = open_link(adb, linked)
         if status != last:
-            print({"ok": "Teléfono conectado. Abriendo la app Panel Mac.",
+            print({"ok": "Teléfono conectado.",
+                   "app": "Falta la app en el teléfono. Abre Instalar.command.",
                    "varios": "Hay más de un Android conectado; deja solo uno.",
                    "permiso": "Acepta el aviso de depuración en el teléfono.",
                    "error": "No pude crear el enlace USB (adb reverse).",
                    "no": "Esperando el teléfono por USB..."}[status],
                   flush=True)
             last = status
-        time.sleep(5)
 
 
 # ---------- Servidor ----------
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"      # una sola conexion para todo
+    timeout = 30
+    wbufsize = 65536                   # encabezado y cuerpo en un solo envio
+
     def log_message(self, *a):
         pass
 
@@ -601,6 +703,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Frame-Options", "DENY")
+        if code >= 400:                # puede quedar cuerpo sin leer
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -615,10 +719,13 @@ class Handler(BaseHTTPRequestHandler):
         global LAST_SEEN
         if not self.trusted():
             return self.reply(403)
-        path = self.path.split("?")[0]
+        path, _, query = self.path.partition("?")
         if path == "/api/state":
             LAST_SEEN = time.time()
             WAKE.set()
+            seen = re.fullmatch(r"wait=(\d{1,9})", query)
+            if seen:                   # espera 2 s, o menos si algo cambia
+                wait_change(int(seen.group(1)), 2)
             self.reply(200, snapshot())
         elif path == "/api/system":
             self.reply(200, system_page())
@@ -626,6 +733,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, WIDGETS.read())
         elif path == "/art":
             data = ART["data"]
+            if data:                   # solo se convierte si el telefono la pide
+                data = phone_image(data)
             if data:
                 self.reply(200, data, "image/png"
                            if data[:4] == b"\x89PNG" else "image/jpeg")
@@ -653,14 +762,14 @@ class Handler(BaseHTTPRequestHandler):
                     STATE["volume"] = {"level": level, "muted": False}
                 else:
                     VOLUME.set_level(level)
-                    STATE["volume"] = VOLUME.read()
+                    publish("volume", VOLUME.read())
             elif self.path == "/api/mute":
                 muted = bool(data["muted"])
                 if DEMO:
                     STATE["volume"]["muted"] = muted
                 else:
                     VOLUME.set_muted(muted)
-                    STATE["volume"] = VOLUME.read()
+                    publish("volume", VOLUME.read())
             elif self.path == "/api/player":
                 action, p = data["action"], STATE["player"]
                 # Safari no acepta "alternar", solo play y pause.
@@ -675,10 +784,9 @@ class Handler(BaseHTTPRequestHandler):
                         p["playing"] = not p["playing"]
                 elif p:
                     PLAYING.send(*args)
-                    for _ in range(12):    # espera el aviso del stream
-                        if STATE["player"] is not p:
-                            break
-                        time.sleep(0.1)
+                    with CHANGED:          # espera el aviso del stream
+                        CHANGED.wait_for(
+                            lambda: STATE["player"] is not p, 1.2)
             else:
                 return self.reply(404)
         except (ValueError, KeyError, TypeError):

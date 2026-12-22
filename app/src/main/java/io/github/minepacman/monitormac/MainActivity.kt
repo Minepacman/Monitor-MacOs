@@ -1,7 +1,9 @@
 package io.github.minepacman.monitormac
 
+import android.app.ActivityManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
@@ -10,8 +12,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -37,6 +37,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -72,12 +74,20 @@ import kotlin.random.Random
 class MainActivity : ComponentActivity() {
     private val model: MacModel by viewModels()
 
+    /** La refraccion necesita Android 13; `--ez ligero true` fuerza el modo ligero. */
+    private val lite by lazy {
+        Build.VERSION.SDK_INT < 33 || getSystemService(ActivityManager::class.java).isLowRamDevice ||
+            intent.getBooleanExtra("ligero", false)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hideBars()
         turn(intent)
-        setContent { Panel(model) }
+        setContent { Panel(model, lite) }
+        // 60 cuadros por segundo bastan y gastan menos que 90 o 120.
+        window.attributes = window.attributes.apply { preferredRefreshRate = 60f }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {      // en segundo plano no consulta
                 launch { model.poll() }
@@ -115,10 +125,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Panel(model: MacModel) {
-    val dark = model.state?.dark ?: true
-    val still = model.state?.still ?: false
-    val look = remember(dark, still) { Look(dark, still) }
+private fun Panel(model: MacModel, lite: Boolean) {
+    val still = model.still
+    val look = remember(model.dark, still, lite) { Look(model.dark, still, lite) }
     val backdrop = rememberLayerBackdrop()
     val density = LocalDensity.current
     CompositionLocalProvider(
@@ -128,18 +137,20 @@ private fun Panel(model: MacModel) {
     ) {
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
             val wide = maxWidth > maxHeight
-            Wallpaper(model.cover, look, Modifier.layerBackdrop(backdrop))
-            val drift = remember { Animatable(IntOffset.Zero, IntOffset.VectorConverter) }
-            LaunchedEffect(still) {          // cuida la pantalla OLED
+            Wallpaper(model.cover, look, if (lite) Modifier else Modifier.layerBackdrop(backdrop))
+            var drift by remember { mutableStateOf(IntOffset.Zero) }
+            LaunchedEffect(Unit) {           // cuida la pantalla OLED: pasos de 1 dp, sin animar
+                val step = density.density.roundToInt().coerceAtLeast(1)
+                val limit = 6 * step
                 while (true) {
-                    delay(60_000)
-                    val r = (6 * density.density).roundToInt()
-                    val to = IntOffset(Random.nextInt(-r, r + 1), Random.nextInt(-r, r + 1))
-                    drift.animateTo(to, if (still) snap() else tween(2000))
+                    delay(20_000)
+                    drift = IntOffset(
+                        (drift.x + Random.nextInt(-1, 2) * step).coerceIn(-limit, limit),
+                        (drift.y + Random.nextInt(-1, 2) * step).coerceIn(-limit, limit))
                 }
             }
             Column(
-                Modifier.fillMaxSize().offset { drift.value }
+                Modifier.fillMaxSize().offset { drift }
                     .padding(vertical = 16.dp),
                 Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
             ) {

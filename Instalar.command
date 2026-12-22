@@ -41,12 +41,12 @@ while true; do
     last=$now
     sleep 2
 done
-installed=$(adb -s "$ready" shell dumpsys package $APP | tr -d '\r' | sed -n 's/.*versionName=//p' | head -1)
+installed=$(adb -s "$ready" shell dumpsys package $APP </dev/null | tr -d '\r' | sed -n 's/.*versionName=//p' | head -1)
 if [ "$installed" != "$VERSION" ]; then
     folder=$(mktemp -d)
     echo "     Descargando la app..."
     curl -fL --progress-bar "$APK" -o "$folder/panel.apk" || stop "No se pudo descargar la app."
-    adb -s "$ready" install -r "$folder/panel.apk" || stop "No se pudo instalar. En Samsung, apaga el Bloqueador automático."
+    adb -s "$ready" install -r "$folder/panel.apk" </dev/null || stop "No se pudo instalar. En Samsung, apaga el Bloqueador automático."
 fi
 
 echo "3/3  Panel"

@@ -2,7 +2,7 @@
 # Doble clic: instala lo que falte, pone la app en el telefono e inicia el panel.
 # Repetirlo es seguro: solo hace lo que falta.
 #   ./Instalar.command --quitar   deja de iniciar el panel con la sesion
-VERSION=1.1
+VERSION=1.1.1
 APK=https://github.com/Minepacman/Monitor-MacOs/releases/download/v$VERSION/monitor-macos.apk
 APP=io.github.minepacman.monitormac
 AGENT="$HOME/Library/LaunchAgents/$APP.plist"

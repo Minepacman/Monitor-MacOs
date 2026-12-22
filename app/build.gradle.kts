@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.minepacman.monitormac"
         minSdk = 26          // Android 8; la refraccion se activa desde Android 13
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.1.1"
     }
     // La clave de publicacion vive fuera del repositorio; sin ella se usa la local.
     val keyFile = System.getenv("PANEL_KEYSTORE")

@@ -71,7 +71,7 @@ Instala lo que falte, pone la app en el teléfono y pregunta si quieres que el p
 
 ## Consumo
 
-Medido en una MacBook Air M5 con el Galaxy A17, en porcentaje de **un** núcleo de la Mac: alrededor de 0.2 % en Inicio, Reproductor y Widgets, y 1.4 % en Sistema, con la música en pausa. Sin teléfono conectado, el panel deja de medir.
+Medido en una MacBook Air M5 con el Galaxy A17, en porcentaje de **un** núcleo de la Mac: alrededor de 0.2 % en Inicio, Reproductor y Widgets, y 1.4 % en Sistema. Sin teléfono conectado, el panel deja de medir.
 
 ## Privacidad y seguridad
 

@@ -59,9 +59,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -244,6 +246,7 @@ private fun Panel(model: MacModel, phone: PhoneModel, asks: Asks, lite: Boolean)
                 LaunchedEffect(pager.settledPage, owner) {     // consulta solo lo que se ve
                     owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         if (pager.settledPage == 2) model.pollSystem()
+                        if (pager.settledPage == 4) model.pollDeck()
                     }
                 }
                 HorizontalPager(pager, Modifier.weight(1f)) { page ->
@@ -253,10 +256,11 @@ private fun Panel(model: MacModel, phone: PhoneModel, asks: Asks, lite: Boolean)
                         0 -> Home(model, wide, { go(1) }, inside)
                         1 -> PlayerPage(model, wide, inside)
                         2 -> SystemPage(model, wide, inside)
-                        else -> WidgetsPage(phone, asks, wide, inside)
+                        3 -> WidgetsPage(phone, asks, wide, inside)
+                        else -> DeckPage(model, wide, inside)
                     }
                 }
-                TabBar(pager, go)
+                TabBar(pager, go, min(82.dp, (this@BoxWithConstraints.maxWidth - 34.dp) / Tabs.size))
             }
             if (!model.online) Box(
                 Modifier.align(Alignment.TopCenter)
@@ -301,12 +305,12 @@ private class Tab(val name: String, val icon: ImageVector)
 private val Tabs = listOf(
     Tab("Inicio", Icons.Home), Tab("Reproductor", Icons.Music),
     Tab("Sistema", Icons.System), Tab("Widgets", Icons.Widgets),
+    Tab("Accesos", Icons.Deck),
 )
 
 @Composable
-private fun TabBar(pager: PagerState, go: (Int) -> Unit) {
+private fun TabBar(pager: PagerState, go: (Int) -> Unit, width: Dp) {
     val look = LocalLook.current
-    val width = 82.dp
     Box(Modifier.glass(Capsule(), look.card).padding(5.dp)) {
         Box(                 // la marca sigue al dedo mientras se desliza
             Modifier.offset {

@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -53,6 +55,11 @@ class SystemInfo(
     val cpu: List<Float?>, val ram: List<Float?>, val gpu: List<Float?>, val watts: List<Float?>,
     val topCpu: List<Usage>, val topRam: List<Usage>,
 )
+
+/** Una app de la pagina Accesos. */
+data class Shortcut(val id: String, val name: String)
+
+class Deck(val apps: List<Shortcut>, val desktops: Boolean, val limit: Int)
 
 /** Portada nitida y su version desenfocada para el fondo. */
 class Cover(val key: String, val image: ImageBitmap, val backdrop: ImageBitmap?)
@@ -98,6 +105,10 @@ private fun JSONObject.usages(k: String) = getJSONArray(k).let { a ->
     List(a.length()) { a.getJSONObject(it).run { Usage(getString("name"), getDouble("value")) } }
 }
 
+private fun JSONObject.shortcuts() = getJSONArray("apps").let { a ->
+    List(a.length()) { a.getJSONObject(it).run { Shortcut(getString("id"), getString("name")) } }
+}
+
 private fun parseSystem(text: String) = JSONObject(text).run {
     val top = getJSONObject("top")
     SystemInfo(series("cpu"), series("ram"), series("gpu"), series("watts"),
@@ -132,6 +143,17 @@ class MacModel : ViewModel() {
         private set
     var system by mutableStateOf<SystemInfo?>(null)
         private set
+    var deck by mutableStateOf<Deck?>(null)
+        private set
+    var deckNote by mutableStateOf<String?>(null)       // aviso breve tras una orden
+        private set
+    var catalog by mutableStateOf<List<Shortcut>?>(null)     // apps instaladas en la Mac
+        private set
+    val icons = mutableStateMapOf<String, ImageBitmap>()
+    private var noteJob: Job? = null
+    private var saveJob: Job? = null
+    private var unsaved: List<Shortcut>? = null
+    private var deckEdits = 0      // descarta listas anteriores a un cambio
     var debugOff by mutableStateOf(false)      // depuracion USB apagada en el telefono
     private var wanted: Int? = null
     private var volumeJob: Job? = null
@@ -165,6 +187,90 @@ class MacModel : ViewModel() {
 
     suspend fun pollSystem() = every(4000) {
         system = withContext(Dispatchers.IO) { parseSystem(String(request("/api/system"))) }
+    }
+
+    suspend fun pollDeck() = every(15_000) {
+        val before = deckEdits
+        val fresh = withContext(Dispatchers.IO) {
+            JSONObject(String(request("/api/deck"))).run { Deck(shortcuts(), optBoolean("desktops"), optInt("limit", 12)) }
+        }
+        if (before == deckEdits && saveJob?.isActive != true) deck = fresh
+    }
+
+    suspend fun loadCatalog() {
+        try {
+            catalog = withContext(Dispatchers.IO) { JSONObject(String(request("/api/apps"))).shortcuts() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            note("No se pudieron leer las apps de la Mac")
+        }
+    }
+
+    /** Se pide solo el icono que se ve, y una vez. */
+    suspend fun loadIcon(id: String) {
+        if (id in icons) return
+        try {
+            withContext(Dispatchers.IO) {
+                request("/deck/icon?$id").let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+            }?.let { icons[id] = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // sin icono queda el nombre
+        }
+    }
+
+    /** Guarda en la Mac; con varios cambios seguidos solo manda el ultimo. */
+    fun arrange(apps: List<Shortcut>) {
+        val d = deck ?: return
+        deck = Deck(apps, d.desktops, d.limit)
+        deckEdits++
+        unsaved = apps
+        if (saveJob?.isActive == true) return
+        saveJob = viewModelScope.launch {
+            while (true) {
+                val next = unsaved ?: break
+                unsaved = null
+                try {
+                    withContext(Dispatchers.IO) {
+                        request("/api/deck", JSONObject().put("apps", JSONArray(next.map { it.id })))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    note("No se pudieron guardar los accesos")
+                }
+            }
+        }
+    }
+
+    fun open(app: Shortcut) = order(JSONObject().put("app", app.id), "No se pudo abrir ${app.name}")
+
+    /** `where`: izquierda, derecha o todos. */
+    fun desktop(where: String) = order(JSONObject().put("desktop", where), "No se pudo cambiar de escritorio")
+
+    private fun order(body: JSONObject, failed: String) {
+        viewModelScope.launch {
+            val note = try {
+                when (withContext(Dispatchers.IO) { JSONObject(String(request("/api/deck", body))).getString("result") }) {
+                    "ok" -> null
+                    "permiso" -> "En la Mac: Ajustes → Privacidad y seguridad → Accesibilidad, activa Monitor macOS Escritorios"
+                    else -> failed
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed
+            }
+            note(note)
+        }
+    }
+
+    private fun note(text: String?) {
+        noteJob?.cancel()
+        deckNote = text
+        if (text != null) noteJob = viewModelScope.launch { delay(8000); deckNote = null }
     }
 
     /** Solo corre mientras su pagina esta abierta. */

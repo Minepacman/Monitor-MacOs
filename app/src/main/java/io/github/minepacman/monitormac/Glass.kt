@@ -85,11 +85,11 @@ fun Modifier.glass(shape: Shape, surface: Color, bend: Dp = 14.dp): Modifier {
     )
 }
 
-/** Boton de vidrio en capsula: crece y se ilumina al tocarlo. */
+/** Boton de vidrio, en capsula si no se indica otra forma: crece y se ilumina al tocarlo. */
 @Composable
 fun GlassButton(
     label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    enabled: Boolean = true, content: @Composable BoxScope.() -> Unit,
+    enabled: Boolean = true, shape: Shape = Capsule(), content: @Composable BoxScope.() -> Unit,
 ) {
     val look = LocalLook.current
     val touch = remember { MutableInteractionSource() }
@@ -103,11 +103,11 @@ fun GlassButton(
         scaleY = k
     }
     val body = if (look.lite) modifier.graphicsLayer(grow)
-        .flatGlass(Capsule(), look.control, look.dark)
-        .drawBehind { if (press > 0f) drawRoundRect(Color.White.copy(alpha = (.22f * press).coerceIn(0f, 1f)), cornerRadius = CornerRadius(size.height / 2)) }
+        .flatGlass(shape, look.control, look.dark)
+        .background(Color.White.copy(alpha = (.22f * press).coerceIn(0f, 1f)), shape)
     else modifier.drawBackdrop(
         backdrop = LocalBackdrop.current,
-        shape = { Capsule() },
+        shape = { shape },
         effects = { lens(10.dp.toPx(), 20.dp.toPx()) },
         highlight = { Highlight.Default.copy(width = 1.dp, blurRadius = .5.dp) },
         layerBlock = grow,

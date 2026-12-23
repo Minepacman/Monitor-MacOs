@@ -411,7 +411,8 @@ APP_JXA = """
 function run(argv) {
   ObjC.import('AppKit');
   const ws = $.NSWorkspace.sharedWorkspace;
-  const url = ws.URLForApplicationWithBundleIdentifier(argv[0]);
+  const url = argv[0].startsWith('/') ? $.NSURL.fileURLWithPath(argv[0])
+    : ws.URLForApplicationWithBundleIdentifier(argv[0]);
   if (url.isNil()) return 'null';
   const icon = ws.iconForFile(url.path);
   const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
@@ -423,6 +424,14 @@ function run(argv) {
   return JSON.stringify({
     name: ObjC.unwrap($.NSFileManager.defaultManager.displayNameAtPath(url.path)),
     icon: ObjC.unwrap(png.base64EncodedStringWithOptions(0))});
+}"""
+
+
+NAMES_JXA = """
+function run(argv) {
+  ObjC.import('Foundation');
+  const files = $.NSFileManager.defaultManager;
+  return JSON.stringify(argv.map(p => ObjC.unwrap(files.displayNameAtPath(p))));
 }"""
 
 
@@ -539,6 +548,129 @@ def snapshot():
         p["position"] = max(0, min(pos, p["duration"] or pos))
         out["player"] = p
     return out
+
+
+# ---------- Accesos ----------
+class Deck:
+    """Botones para abrir apps y cambiar de escritorio.
+
+    El telefono solo elige entre estas apps y ordenes: nunca manda rutas ni
+    comandos.
+    """
+
+    HOME = os.path.expanduser("~/Library/Application Support/Monitor macOS")
+    LIST = os.path.join(HOME, "accesos.json")
+    HELPER = os.path.join(HOME, "Monitor macOS Escritorios.app")
+    FOLDERS = ("/Applications", "/System/Applications",
+               "/System/Cryptexes/App/System/Applications",
+               os.path.expanduser("~/Applications"))
+    DEFAULT = ("Music", "Safari", "Claude", "Terminal")
+    LIMIT = 12
+
+    def __init__(self):
+        self.lock = threading.Lock()       # un cambio de escritorio a la vez
+        self.icons = threading.Lock()      # un icono a la vez: cuida la CPU
+        self.names = {}
+        self.demo = None
+
+    def installed(self):
+        """Apps de la Mac, tambien las que estan una carpeta mas adentro."""
+        found = {}
+
+        def look(folder, deeper):
+            try:
+                items = sorted(os.listdir(folder))
+            except OSError:
+                return
+            for item in items:
+                path = os.path.join(folder, item)
+                if item.startswith("."):
+                    continue
+                if item.endswith(".app"):
+                    found.setdefault(item[:-4], path)
+                elif deeper and os.path.isdir(path):
+                    look(path, False)
+        for folder in self.FOLDERS:
+            look(folder, True)
+        return {hashlib.sha1(p.encode()).hexdigest()[:12]: p
+                for p in found.values()}
+
+    def chosen(self, apps):
+        """Identificadores elegidos, en orden; omite las desinstaladas."""
+        names = self.demo or self.DEFAULT
+        if not self.demo:
+            try:
+                with open(self.LIST, encoding="utf-8") as f:
+                    names = json.load(f)
+            except (OSError, ValueError):
+                pass
+        ids = {os.path.basename(p)[:-4]: k for k, p in apps.items()}
+        return [ids[n] for n in names if n in ids][:self.LIMIT]
+
+    def label(self, apps):
+        """Nombres como los muestra el Finder ("Música", no "Music")."""
+        new = [p for p in apps.values() if p not in self.names]
+        if new:
+            out = run(["osascript", "-l", "JavaScript", "-e", NAMES_JXA, *new])
+            shown = json.loads(out) if out else map(os.path.basename, new)
+            self.names.update(
+                (p, n.removesuffix(".app")) for p, n in zip(new, shown))
+        return [{"id": k, "name": self.names[p]} for k, p in apps.items()]
+
+    def page(self):
+        apps = self.installed()
+        return {"apps": self.label({k: apps[k] for k in self.chosen(apps)}),
+                "desktops": os.path.isdir(self.HELPER), "limit": self.LIMIT}
+
+    def catalog(self):
+        return {"apps": sorted(self.label(self.installed()),
+                               key=lambda a: a["name"].casefold())}
+
+    def save(self, ids):
+        apps = self.installed()
+        if not isinstance(ids, list) or len(ids) > self.LIMIT:
+            raise ValueError("lista")
+        names = [os.path.basename(apps[k])[:-4] for k in dict.fromkeys(ids)]
+        if DEMO:
+            self.demo = names or ("",)
+            return
+        os.makedirs(self.HOME, exist_ok=True)
+        with open(self.LIST + ".nuevo", "w", encoding="utf-8") as f:
+            json.dump(names, f, ensure_ascii=False, indent=1)
+        os.replace(self.LIST + ".nuevo", self.LIST)
+
+    def icon(self, key):
+        path = self.installed().get(key)
+        if not path:
+            return None
+        with self.icons:           # sin el enlace, o saldria con flecha de alias
+            return PLAYING.app(os.path.realpath(path))[1]
+
+    def open(self, key):
+        path = self.installed()[key]
+        return DEMO or run(["open", path]) is not None
+
+    def go(self, where):
+        """Devuelve "ok", "permiso" o "error"."""
+        if where not in ("izquierda", "derecha", "todos"):
+            raise ValueError(where)
+        if DEMO:
+            return "ok"
+        if where == "todos":
+            return "error" if run(["open", "-a", "Mission Control"]) is None \
+                else "ok"
+        with self.lock, tempfile.TemporaryDirectory() as d:
+            # Con `open`, macOS pide el permiso al ayudante y no a Python.
+            out = os.path.join(d, "salida")
+            open(out, "w").close()
+            if run(["open", "-n", "-g", "-W", "--stdout", out, self.HELPER,
+                    "--args", where], 4) is None:
+                return "error"
+            with open(out) as f:
+                return f.read().strip() or "error"
+
+
+DECK = Deck()
 
 
 # ---------- Recolector ----------
@@ -715,6 +847,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, snapshot())
         elif path == "/api/system":
             self.reply(200, system_page())
+        elif path == "/api/deck":
+            self.reply(200, DECK.page())
+        elif path == "/api/apps":
+            self.reply(200, DECK.catalog())
+        elif path == "/deck/icon":
+            icon = DECK.icon(query)
+            if icon:
+                self.reply(200, icon, "image/png")
+            else:
+                self.reply(404)
         elif path == "/art":
             data = ART["data"]
             if data:                   # solo se convierte si el telefono la pide
@@ -754,6 +896,15 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     VOLUME.set_muted(muted)
                     publish("volume", VOLUME.read())
+            elif self.path == "/api/deck":
+                if "apps" in data:
+                    DECK.save(data["apps"])
+                    result = "ok"
+                elif "app" in data:
+                    result = "ok" if DECK.open(data["app"]) else "error"
+                else:
+                    result = DECK.go(data["desktop"])
+                return self.reply(200, {"result": result})
             elif self.path == "/api/player":
                 action, p = data["action"], STATE["player"]
                 # Safari no acepta "alternar", solo play y pause.

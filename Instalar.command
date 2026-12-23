@@ -2,7 +2,7 @@
 # Doble clic: instala lo que falte, pone la app en el telefono e inicia el panel.
 # Repetirlo es seguro: solo hace lo que falta.
 #   ./Instalar.command --quitar   deja de iniciar el panel con la sesion
-VERSION=1.1.1
+VERSION=1.2.0
 APK=https://github.com/Minepacman/Monitor-MacOs/releases/download/v$VERSION/monitor-macos.apk
 APP=io.github.minepacman.monitormac
 AGENT="$HOME/Library/LaunchAgents/$APP.plist"
@@ -23,6 +23,33 @@ if ! command -v adb >/dev/null || ! command -v media-control >/dev/null; then
     command -v brew >/dev/null || stop "Falta Homebrew. Instálalo desde https://brew.sh y vuelve a abrir este archivo."
     command -v media-control >/dev/null || brew install media-control || stop "No se pudo instalar media-control."
     command -v adb >/dev/null || brew install --cask android-platform-tools || stop "No se pudo instalar adb."
+fi
+
+# Ayudante para cambiar de escritorio. Solo se compila si cambia, porque
+# macOS olvida el permiso de Accesibilidad al recompilarlo.
+HELPER="$HOME/Library/Application Support/Monitor macOS/Monitor macOS Escritorios.app"
+if ! cmp -s escritorios.c "$HELPER/Contents/Resources/escritorios.c"; then
+    rm -rf "$HELPER"
+    mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
+    cat > "$HELPER/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>$APP.escritorios</string>
+<key>CFBundleName</key><string>Monitor macOS Escritorios</string>
+<key>CFBundleExecutable</key><string>escritorios</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
+    if clang -O2 -Wall -framework ApplicationServices escritorios.c -o "$HELPER/Contents/MacOS/escritorios" &&
+        cp escritorios.c "$HELPER/Contents/Resources/" && codesign --force -s - "$HELPER" 2>/dev/null; then
+        echo "     Para cambiar de escritorio desde el teléfono, macOS pedirá Accesibilidad la primera vez."
+    else
+        rm -rf "$HELPER"
+        echo "     No se pudo preparar el cambio de escritorio; lo demás funciona."
+    fi
 fi
 
 echo "2/3  Teléfono"
